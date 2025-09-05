@@ -1,75 +1,128 @@
-from tkinter import filedialog
 import face_recognition
 import cv2
 import os
+import tkinter as tk
+from tkinter import filedialog
+import numpy as np
 
+# --- Helper: Check if two faces are duplicates ---
+def is_duplicate(face, face_list, tol=20):
+    """Check if a face location is already in the list (within tolerance)."""
+    (top, right, bottom, left) = face
+    for (t, r, b, l) in face_list:
+        if abs(top - t) < tol and abs(right - r) < tol and abs(bottom - b) < tol and abs(left - l) < tol:
+            return True
+    return False
 
-face_classifier = cv2.CascadeClassifier('Haarcascades/haarcascade_frontalface_default.xml')
+# --- 1. Load Known Faces ---
+print("Loading known faces from the 'database' folder...")
+known_face_encodings = []
+known_face_names = []
 directory_path = 'database/'
-faces_dict = {}
-count = 0
+
+if not os.path.isdir(directory_path):
+    print(f"Error: The directory '{directory_path}' was not found.")
+    exit()
 
 for filename in os.listdir(directory_path):
-    if filename.lower().endswith(('.png', '.jpg', '.jpeg', '.tiff', '.bmp', '.gif')):
-        person_name = os.path.splitext(filename)[0]         # Remove the file extension to get the person's name
-        file_path = os.path.join(directory_path, filename)
-        faces_dict[person_name] = file_path                 # Add to the dictionary
+    if filename.lower().endswith(('.png', '.jpg', '.jpeg')):
+        image_path = os.path.join(directory_path, filename)
+        person_image = face_recognition.load_image_file(image_path)
+        try:
+            face_encoding = face_recognition.face_encodings(person_image)[0]
+            known_face_encodings.append(face_encoding)
+            person_name = os.path.splitext(filename)[0]
+            known_face_names.append(person_name)
+            print(f" -> Loaded '{person_name}'")
+        except IndexError:
+            print(f"Warning: No face found in {filename}. Skipping.")
 
-file_path = filedialog.askopenfilename()
-while not file_path:
-    file_path = filedialog.askopenfilename()
-live = cv2.imread(file_path)
-gray = cv2.cvtColor(live, cv2.COLOR_BGR2GRAY)
-faces = face_classifier.detectMultiScale(gray, scaleFactor=1.3, minNeighbors=5)
+if not known_face_encodings:
+    print("No faces were loaded. Exiting.")
+    exit()
 
-font = cv2.FONT_HERSHEY_SIMPLEX
-font_scale = 1
-font_color = (255, 255, 255)  # white color
-thickness = 2
+print("\nDatabase loading complete.")
 
-for (k, v) in faces_dict.items():
-    first = face_recognition.load_image_file(v)
-    try:
-        first = face_recognition.face_encodings(first)[0]
-    except IndexError as e:
-        print('Face not detected in the first image')
+# --- 2. Select Target Image ---
+root = tk.Tk()
+root.withdraw()
+print("Select the image you want to analyze.")
+target_image_path = filedialog.askopenfilename(title="Select an image to recognize faces in")
 
-    if faces is ():
-        print("No faces found")
+if not target_image_path:
+    print("No target image selected. Exiting.")
+    exit()
+
+target_image = cv2.imread(target_image_path)
+rgb_target_image = cv2.cvtColor(target_image, cv2.COLOR_BGR2RGB)
+
+# --- 3. Find Faces ---
+print("\nFinding and recognizing faces...")
+
+cnn_faces = face_recognition.face_locations(rgb_target_image, model="cnn")
+hog_faces = face_recognition.face_locations(rgb_target_image, model="hog")
+
+all_face_locations = cnn_faces.copy()
+for hog_face in hog_faces:
+    if not is_duplicate(hog_face, all_face_locations):
+        all_face_locations.append(hog_face)
+
+face_encodings = face_recognition.face_encodings(rgb_target_image, all_face_locations)
+
+count = 0
+threshold = 0.65
+
+for (top, right, bottom, left), face_encoding in zip(all_face_locations, face_encodings):
+    face_distances = face_recognition.face_distance(known_face_encodings, face_encoding)
+    best_match_index = np.argmin(face_distances)
+    best_distance = face_distances[best_match_index]
+
+    if best_distance < threshold:
+        name = known_face_names[best_match_index]
+        count += 1
     else:
-        for (x, y, w, h) in faces:
-            face = live[y:y+h, x:x+w]
-            cv2.imwrite('face.jpg', face)
-            face = face_recognition.load_image_file("face.jpg")
-            try:
-                second = face_recognition.face_encodings(face)[0]
-                if os.path.exists('face.jpg'):
-                    os.remove('face.jpg')
-            except IndexError as e:
-                print('Face not detected in the second image')
-            try:
-                result = face_recognition.compare_faces([first], second)
-                if result[0]:
-                    count += 1
-                    cv2.rectangle(live, (x, y), (x + w, y + h), (127, 0, 255), 2)
-                    text_position = (x, y - 10)
+        name = "Unknown"
 
-                    text_size = cv2.getTextSize(k, font, font_scale, thickness)[0]
-                    text_x = x
-                    text_y = y - 10
-                    bg_x = x
-                    bg_y = y - text_size[1] - 10
+    # Draw box + label
+    color = (0, 255, 0) if name != "Unknown" else (0, 0, 255)
+    cv2.rectangle(target_image, (left, top), (right, bottom), color, 2)
 
-                    # Draw a filled rectangle (background for the text)
-                    cv2.rectangle(live, (bg_x, bg_y), (bg_x + text_size[0], bg_y + text_size[1] + 5), (0, 0, 0), -1)
+    font = cv2.FONT_HERSHEY_DUPLEX
+    font_scale = 0.6
+    thickness = 1
+    text_size, _ = cv2.getTextSize(name, font, font_scale, thickness)
 
-                    cv2.putText(live, k, text_position, cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 1)
-            except NameError:
-                print('Please try to load better image with better face view')
+    cv2.rectangle(
+        target_image,
+        (left, top - text_size[1] - 10),
+        (left + text_size[0] + 12, top),
+        color,
+        cv2.FILLED,
+    )
+    cv2.putText(
+        target_image,
+        name,
+        (left + 6, top - 6),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+    )
+
+# --- 4. Save + Show ---
+print("\n--- Recognition Report ---")
 if count == 0:
-    print("No face was recognized.")
+    print("No known faces recognized.")
 elif count == 1:
-    print("1 face was recognized.")
+    print("1 known face recognized.")
 else:
-    print(f'{count} faces were recognized.')
-cv2.imwrite("result.jpg", live)
+    print(f"{count} known faces recognized.")
+print("--------------------------")
+
+cv2.imwrite("result.jpg", target_image)
+print("Output saved as 'result.jpg'.")
+
+cv2.imshow('Face Recognition Result', target_image)
+print("Press any key to close the window.")
+cv2.waitKey(0)
+cv2.destroyAllWindows()
